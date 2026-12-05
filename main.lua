@@ -1,0 +1,458 @@
+-- Xact servo monitor widget for FrSky Ethos (compact, 3 columns, with warnings)
+--
+--   Voltage        Current        Temperature
+--   lowest now     highest now    highest now      <- sensor name   (rows 1-2)
+--   value          value          value
+--   lowest ever    highest ever   highest ever     <- sensor name   (rows 3-4)
+--   value          value          value
+--
+-- Warnings (yellow) and alarms (red) replace rows 1-2 of a column:
+--   "!NAME"  an alert is active right now
+--   "*NAME"  an alert happened earlier since the widget was loaded (latched)
+--
+-- Servos are found by Physical ID + Application ID:
+--   servo n  ->  Physical ID = n,  Application ID = 0x6800 + n
+-- (channel 1: 01 / 6801, channel 2: 02 / 6802, ...)
+
+------------------------------------------------------------
+-- SETTINGS
+------------------------------------------------------------
+local SERVO_COUNT = 8        -- how many servos (channels 1..8)
+local APPID_BASE  = 0x6800   -- servo n has App ID = APPID_BASE + n
+local RESCAN_SECS = 3        -- retry looking for sensors every N seconds
+local SCAN_STEP   = 2        -- sensor lookups per wakeup (lower = gentler)
+local SUB_MAX     = 7        -- sub-IDs 0..SUB_MAX are tried for each servo
+local START_DELAY = 2        -- seconds to wait after loading before the first lookup
+local SHORT_NAMES = true     -- show only the first word of the sensor name ("S7THR Volt" -> "S7THR")
+local DEBUG_PRINT = false    -- print found sensors to the console/simulator log
+local LATCH_ALERTS = true    -- keep showing an alert after it has gone away
+
+-- Voltage: a servo's gap to the best servo is learned during the first
+-- BASE_SECS seconds; a warning/alarm is raised when the gap GROWS by this much.
+local BASE_SECS     = 60     -- seconds used to learn each servo's normal voltage gap
+local V_WARN        = 0.2    -- V, gap growth for a warning
+local V_ALARM       = 0.3    -- V, gap growth for an alarm
+local GAP_ABS_ALARM = 0.5    -- V, alarm if a servo is this far below the best one, whatever its baseline
+local V_HOLD        = 2      -- seconds the condition must last
+local V_STEP        = 0.1    -- voltage resolution of the telemetry (baseline is rounded to this)
+
+-- Current (fixed levels, must last C_HOLD seconds)
+local C_WARN  = 0.3          -- A
+local C_ALARM = 0.5          -- A
+local C_HOLD  = 4            -- seconds
+
+-- Temperature (always evaluated in degrees C)
+local T_WARN_ABS  = 60       -- C absolute warning
+local T_ALARM_ABS = 70       -- C absolute alarm
+local RISE_WARN   = 8        -- C rise within 60 s -> warning
+local RISE_ALARM  = 12       -- C rise within 60 s -> alarm
+local T_HOLD      = 2        -- seconds
+------------------------------------------------------------
+
+local EPS = 0.001
+local RISE_STEP  = 10        -- seconds between temperature samples for the rise check
+local RISE_SLOTS = 6         -- RISE_STEP * RISE_SLOTS = 60 s window
+
+local KINDS = { "volt", "amp", "temp" }
+
+local function classify(src)
+  local u = src:unit()
+  if u == UNIT_VOLT then return "volt" end
+  if u == UNIT_AMPERE then return "amp" end
+  if u == UNIT_CELSIUS or u == UNIT_FAHRENHEIT then return "temp" end
+  return nil
+end
+
+-- Look up the Xact sensors by Application ID (documented lookup), a couple per
+-- wakeup so the radio is never overloaded. For servo n the lookups are
+--   appId = APPID_BASE + n, subId = 0..SUB_MAX
+-- and a sensor is only accepted if its Physical ID is also n.
+local function scanStep(widget)
+  local per = SUB_MAX + 1
+  local total = SERVO_COUNT * per
+  for _ = 1, SCAN_STEP do
+    local pos = widget.scanPos
+    if pos >= total then
+      widget.scanning = false
+      widget.lastScan = os.clock()
+      return
+    end
+    widget.scanPos = pos + 1
+    local n = math.floor(pos / per) + 1
+    local k = pos % per
+    local src = system.getSource({ category = CATEGORY_TELEMETRY_SENSOR,
+                                   appId = APPID_BASE + n, subId = k })
+    if src then
+      local name = src:name()
+      if src:physId() == n and name and not widget.seen[name] then
+        local kind = classify(src)
+        if kind then
+          widget.seen[name] = true
+          local entry = { src = src, kind = kind, n = n, name = name }
+          if kind == "temp" then
+            entry.isF = (src:unit() == UNIT_FAHRENHEIT)
+            entry.unit = src:stringUnit()
+          end
+          widget.sensors[#widget.sensors + 1] = entry
+          widget.srv[n].nm[kind] = name
+          widget.found = widget.found + 1
+          if DEBUG_PRINT then
+            print(string.format("Xact: %s  phys=%02X app=%04X sub=%d kind=%s",
+              name, n, APPID_BASE + n, k, kind))
+          end
+        end
+      end
+    end
+  end
+end
+
+local function create()
+  local srv = {}
+  for n = 1, SERVO_COUNT do
+    srv[n] = { nm = {}, tr = {}, ti = 1, tn = 0, gapSum = 0, gapN = 0,
+               lv = { 0, 0, 0 }, ms = { 0, 0, 0 } }
+  end
+  return {
+    sensors = {}, found = 0, srv = srv,
+    lastScan = -100, scanning = false, scanPos = 0, seen = {},
+    startAt = os.clock() + START_DELAY,
+    -- current extreme sensor of each kind
+    vName = nil, vVal = nil,
+    aName = nil, aVal = nil,
+    tName = nil, tVal = nil, tUnit = "",
+    -- extremes over time
+    mnVName = nil, mnVVal = nil,
+    mxAName = nil, mxAVal = nil,
+    mxTName = nil, mxTVal = nil,
+    -- alerts per column (1 = voltage, 2 = current, 3 = temperature)
+    liveN = { 0, 0, 0 }, liveL = { 0, 0, 0 }, liveV = { 0, 0, 0 },
+    latN  = { 0, 0, 0 }, latL  = { 0, 0, 0 }, latV  = { 0, 0, 0 },
+    shownFound = -1,
+    -- font cache
+    fw = 0, fh = 0,
+  }
+end
+
+-- true once `cond` has been continuously true for `secs` seconds
+local function hold(s, key, cond, now, secs)
+  if cond then
+    local t0 = s[key]
+    if t0 == nil then s[key] = now; t0 = now end
+    return now - t0 >= secs
+  end
+  s[key] = nil
+  return false
+end
+
+local function level(alarm, warn)
+  if alarm then return 2 end
+  if warn then return 1 end
+  return 0
+end
+
+-- Evaluate warnings/alarms for every servo. Returns true if the display must change.
+local function evaluate(widget, now)
+  local srv = widget.srv
+  local changed = false
+
+  local vmax = nil
+  for n = 1, SERVO_COUNT do
+    local v = srv[n].v
+    if v and (vmax == nil or v > vmax) then vmax = v end
+  end
+
+  for n = 1, SERVO_COUNT do
+    local s = srv[n]
+
+    -- voltage: growth of the gap to the best servo
+    local lvV, mV = 0, 0
+    if s.v and vmax then
+      local gap = vmax - s.v
+      if s.bt == nil then s.bt = now end
+      if s.base == nil then
+        s.gapSum = s.gapSum + gap
+        s.gapN = s.gapN + 1
+        if now - s.bt >= BASE_SECS then
+          s.base = math.floor(s.gapSum / s.gapN / V_STEP + 0.5) * V_STEP
+        end
+      end
+      local growth = 0
+      if s.base then growth = gap - s.base end
+      local alarm = hold(s, "hVA", growth >= V_ALARM - EPS or gap >= GAP_ABS_ALARM - EPS, now, V_HOLD)
+      local warn  = hold(s, "hVW", growth >= V_WARN - EPS, now, V_HOLD)
+      lvV = level(alarm, warn)
+      mV = growth
+    else
+      hold(s, "hVA", false, now, 0)
+      hold(s, "hVW", false, now, 0)
+    end
+
+    -- current: fixed levels held for a while
+    local lvC, mC = 0, 0
+    if s.c then
+      local alarm = hold(s, "hCA", s.c >= C_ALARM - EPS, now, C_HOLD)
+      local warn  = hold(s, "hCW", s.c >= C_WARN - EPS, now, C_HOLD)
+      lvC = level(alarm, warn)
+      mC = s.c
+    else
+      hold(s, "hCA", false, now, 0)
+      hold(s, "hCW", false, now, 0)
+    end
+
+    -- temperature: absolute limits and rise within the last 60 s
+    local lvT, mT = 0, 0
+    if s.t then
+      if s.lastPush == nil or now - s.lastPush >= RISE_STEP then
+        if s.tn >= RISE_SLOTS then s.rise = s.t - s.tr[s.ti] end
+        s.tr[s.ti] = s.t
+        s.ti = s.ti % RISE_SLOTS + 1
+        if s.tn < RISE_SLOTS then s.tn = s.tn + 1 end
+        s.lastPush = now
+      end
+      local rise = s.rise or 0
+      local alarm = hold(s, "hTA", s.t >= T_ALARM_ABS or rise >= RISE_ALARM - EPS, now, T_HOLD)
+      local warn  = hold(s, "hTW", s.t >= T_WARN_ABS or rise >= RISE_WARN - EPS, now, T_HOLD)
+      lvT = level(alarm, warn)
+      mT = s.t
+    else
+      hold(s, "hTA", false, now, 0)
+      hold(s, "hTW", false, now, 0)
+    end
+
+    s.lv[1], s.lv[2], s.lv[3] = lvV, lvC, lvT
+    s.ms[1], s.ms[2], s.ms[3] = mV, mC, mT
+  end
+
+  -- worst servo per column
+  for c = 1, 3 do
+    local bestN, bestL, bestM = 0, 0, -1
+    for n = 1, SERVO_COUNT do
+      local s = srv[n]
+      local l = s.lv[c]
+      if l > 0 and (l > bestL or (l == bestL and s.ms[c] > bestM)) then
+        bestN, bestL, bestM = n, l, s.ms[c]
+      end
+    end
+    local val = 0
+    if bestN > 0 then
+      local s = srv[bestN]
+      if c == 1 then val = s.v elseif c == 2 then val = s.c else val = s.tRaw end
+    end
+    if bestN ~= widget.liveN[c] or bestL ~= widget.liveL[c] or val ~= widget.liveV[c] then
+      widget.liveN[c], widget.liveL[c], widget.liveV[c] = bestN, bestL, val
+      changed = true
+    end
+    if LATCH_ALERTS and bestL > widget.latL[c] then
+      widget.latN[c], widget.latL[c], widget.latV[c] = bestN, bestL, val
+      changed = true
+    end
+  end
+
+  return changed
+end
+
+local function wakeup(widget)
+  local now = os.clock()
+
+  -- give telemetry a moment to settle after the widget is loaded
+  if now < widget.startAt then return end
+
+  if widget.scanning then
+    scanStep(widget)
+  elseif widget.found == 0 and now - widget.lastScan > RESCAN_SECS then
+    widget.scanning = true
+    widget.scanPos = 0
+    widget.sensors = {}
+    widget.seen = {}
+  end
+
+  local srv = widget.srv
+  for n = 1, SERVO_COUNT do
+    local s = srv[n]
+    s.v, s.c, s.t, s.tRaw = nil, nil, nil, nil
+  end
+
+  local vName, vVal, aName, aVal, tName, tVal = nil, nil, nil, nil, nil, nil
+  local tUnit = widget.tUnit
+
+  for _, e in ipairs(widget.sensors) do
+    local v = e.src:value()
+    if v ~= nil then
+      local s = srv[e.n]
+      if e.kind == "volt" then
+        s.v = v
+        if vVal == nil or v < vVal then vVal = v; vName = e.name end
+      elseif e.kind == "amp" then
+        s.c = v
+        if aVal == nil or v > aVal then aVal = v; aName = e.name end
+      else
+        s.tRaw = v
+        if e.isF then s.t = (v - 32) * 5 / 9 else s.t = v end
+        if tVal == nil or v > tVal then tVal = v; tName = e.name; tUnit = e.unit end
+      end
+    end
+  end
+
+  local changed = false
+
+  if widget.found ~= widget.shownFound then
+    widget.shownFound = widget.found
+    changed = true
+  end
+
+  if vName ~= widget.vName or vVal ~= widget.vVal
+     or aName ~= widget.aName or aVal ~= widget.aVal
+     or tName ~= widget.tName or tVal ~= widget.tVal then
+    widget.vName, widget.vVal = vName, vVal
+    widget.aName, widget.aVal = aName, aVal
+    widget.tName, widget.tVal, widget.tUnit = tName, tVal, tUnit
+    changed = true
+  end
+
+  -- extremes over time
+  if vVal and (widget.mnVVal == nil or vVal < widget.mnVVal) then
+    widget.mnVVal, widget.mnVName = vVal, vName; changed = true
+  end
+  if aVal and (widget.mxAVal == nil or aVal > widget.mxAVal) then
+    widget.mxAVal, widget.mxAName = aVal, aName; changed = true
+  end
+  if tVal and (widget.mxTVal == nil or tVal > widget.mxTVal) then
+    widget.mxTVal, widget.mxTName = tVal, tName; changed = true
+  end
+
+  -- warnings and alarms
+  if not widget.scanning and widget.found > 0 then
+    if evaluate(widget, now) then changed = true end
+  end
+
+  if changed then lcd.invalidate() end
+end
+
+------------------------------------------------------------
+-- Drawing
+------------------------------------------------------------
+local FONT_CANDIDATES = { FONT_STD, FONT_S, FONT_XS, FONT_XXS }  -- biggest first
+
+local function textHeight(font)
+  lcd.font(font)
+  local _, th = lcd.getTextSize("0")
+  return th
+end
+
+-- Pick the biggest font whose height fits one row; the "small" font is one step down.
+local function pickFonts(widget, w, h)
+  if widget.fw == w and widget.fh == h then return end
+  local rowH = h / 4
+  local big = #FONT_CANDIDATES
+  for i, f in ipairs(FONT_CANDIDATES) do
+    if textHeight(f) <= rowH then big = i; break end
+  end
+  local small = math.min(big + 1, #FONT_CANDIDATES)
+  widget.fBig, widget.fSmall = FONT_CANDIDATES[big], FONT_CANDIDATES[small]
+  widget.hBig, widget.hSmall = textHeight(widget.fBig), textHeight(widget.fSmall)
+  widget.fw, widget.fh = w, h
+end
+
+local function shorten(name)
+  if name == nil then return "--" end
+  if SHORT_NAMES then return name:match("^(%S+)") or name end
+  return name
+end
+
+-- cut text until it fits into maxW pixels (font must already be set)
+local function fit(text, maxW)
+  while #text > 1 and lcd.getTextSize(text) > maxW do
+    text = text:sub(1, #text - 1)
+  end
+  return text
+end
+
+local function fmtVal(val, fmt, unit)
+  if val == nil then return "--" end
+  return string.format(fmt, val) .. unit
+end
+
+-- 0 = normal text colour, 1 = warning (yellow), 2 = alarm (red)
+local function setColor(lvl)
+  if lvl == 2 then
+    lcd.color(lcd.RGB(255, 40, 40))
+  elseif lvl == 1 then
+    lcd.color(lcd.RGB(255, 190, 0))
+  elseif THEME_DEFAULT_COLOR then
+    lcd.color(lcd.themeColor(THEME_DEFAULT_COLOR))
+  end
+end
+
+local function paint(widget)
+  local w, h = lcd.getWindowSize()
+
+  if widget.found == 0 then
+    setColor(0)
+    lcd.font(FONT_CANDIDATES[#FONT_CANDIDATES - 1] or FONT_CANDIDATES[1])
+    lcd.drawText(w / 2, h / 2 - 8, "No Xact sensors", CENTERED)
+    return
+  end
+
+  pickFonts(widget, w, h)
+  local rowH = h / 4
+  local colW = w / 3
+  local maxW = colW - 2
+
+  local cols = {
+    { widget.vName,   widget.vVal,   "%.2f", "V",          "<", widget.mnVName, widget.mnVVal },
+    { widget.aName,   widget.aVal,   "%.2f", "A",          ">", widget.mxAName, widget.mxAVal },
+    { widget.tName,   widget.tVal,   "%.0f", widget.tUnit, ">", widget.mxTName, widget.mxTVal },
+  }
+
+  for c = 1, 3 do
+    local col = cols[c]
+    local cx = math.floor((c - 0.5) * colW)
+    local unit = col[4]
+
+    -- rows 1-2: an alert if there is one, otherwise the current extreme
+    local nameTxt = shorten(col[1])
+    local valTxt = fmtVal(col[2], col[3], unit)
+    local lvl = 0
+    local an, al, av, prefix = 0, 0, 0, ""
+    if widget.liveL[c] > 0 then
+      an, al, av, prefix = widget.liveN[c], widget.liveL[c], widget.liveV[c], "!"
+    elseif widget.latL[c] > 0 then
+      an, al, av, prefix = widget.latN[c], widget.latL[c], widget.latV[c], "*"
+    end
+    if al > 0 then
+      lvl = al
+      nameTxt = prefix .. shorten(widget.srv[an].nm[KINDS[c]])
+      valTxt = fmtVal(av, col[3], unit)
+    end
+
+    setColor(lvl)
+    lcd.font(widget.fSmall)
+    lcd.drawText(cx, math.floor((rowH - widget.hSmall) / 2),
+      fit(nameTxt, maxW), CENTERED)
+
+    lcd.font(widget.fBig)
+    lcd.drawText(cx, math.floor(rowH + (rowH - widget.hBig) / 2),
+      fit(valTxt, maxW), CENTERED)
+
+    -- rows 3-4: extreme over time
+    setColor(0)
+    lcd.font(widget.fSmall)
+    lcd.drawText(cx, math.floor(2 * rowH + (rowH - widget.hSmall) / 2),
+      fit(col[5] .. shorten(col[6]), maxW), CENTERED)
+
+    lcd.drawText(cx, math.floor(3 * rowH + (rowH - widget.hSmall) / 2),
+      fit(fmtVal(col[7], col[3], unit), maxW), CENTERED)
+  end
+end
+
+local function init()
+  system.registerWidget({
+    key = "xactmon",
+    name = "Xact servo monitor",
+    create = create,
+    wakeup = wakeup,
+    paint = paint,
+  })
+end
+
+return { init = init }
