@@ -11,3 +11,7 @@ Warnings (yellow) and alarms (red) replace rows 1-2 of a column:
 Servos are found by Physical ID + Application ID:
    servo n  ->  Physical ID = n,  Application ID = 0x6800 + n
    (channel 1: 01 / 6801, channel 2: 02 / 6802, ...)
+
+Installation:
+
+Place the main.lua file in scripts/xactmon directory.
