@@ -27,6 +27,16 @@ local SHORT_NAMES = true     -- show only the first word of the sensor name ("S7
 local DEBUG_PRINT = false    -- print found sensors to the console/simulator log
 local LATCH_ALERTS = true    -- keep showing an alert after it has gone away
 
+-- Telemetry timing. Sensors hold their last value until the next update, and
+-- the update rate can be slow or irregular (data rate setting / servo firmware).
+-- UPDATE_SECS = slowest normal update interval of each sensor type. A voltage
+-- condition must be seen in V_SAMPLES updates and a current condition in
+-- C_SAMPLES updates (the hold times above are used when they are longer).
+local UPDATE_SECS = { volt = 2, amp = 1, temp = 10 }   -- new servo firmware: 0.5 Hz, 1 Hz, 0.1 Hz (older firmware: all 1)
+local V_SAMPLES   = 2
+local C_SAMPLES   = 4
+local MIN_REDRAW  = 0.25     -- seconds, at most one screen redraw per this time
+
 -- Voltage: a servo's gap to the best servo is learned during the first
 -- BASE_SECS seconds; a warning/alarm is raised when the gap GROWS by this much.
 local BASE_SECS     = 60     -- seconds used to learn each servo's normal voltage gap
@@ -37,8 +47,8 @@ local V_HOLD        = 2      -- seconds the condition must last
 local V_STEP        = 0.1    -- voltage resolution of the telemetry (baseline is rounded to this)
 
 -- Current (fixed levels, must last C_HOLD seconds)
-local C_WARN  = 0.3          -- A
-local C_ALARM = 0.5          -- A
+local C_WARN  = 0.2          -- A  (unloaded servos on the ground read 0.0 A at rest)
+local C_ALARM = 0.4          -- A
 local C_HOLD  = 4            -- seconds
 
 -- Temperature (always evaluated in degrees C)
@@ -50,6 +60,8 @@ local T_HOLD      = 2        -- seconds
 ------------------------------------------------------------
 
 local EPS = 0.001
+local V_HOLD_EFF = math.max(V_HOLD, V_SAMPLES * UPDATE_SECS.volt)
+local C_HOLD_EFF = math.max(C_HOLD, C_SAMPLES * UPDATE_SECS.amp)
 local RISE_STEP  = 10        -- seconds between temperature samples for the rise check
 local RISE_SLOTS = 6         -- RISE_STEP * RISE_SLOTS = 60 s window
 
@@ -128,6 +140,7 @@ local function create()
     liveN = { 0, 0, 0 }, liveL = { 0, 0, 0 }, liveV = { 0, 0, 0 },
     latN  = { 0, 0, 0 }, latL  = { 0, 0, 0 }, latV  = { 0, 0, 0 },
     shownFound = -1,
+    dirty = false, lastDraw = -100,
     -- font cache
     fw = 0, fh = 0,
   }
@@ -178,8 +191,8 @@ local function evaluate(widget, now)
       end
       local growth = 0
       if s.base then growth = gap - s.base end
-      local alarm = hold(s, "hVA", growth >= V_ALARM - EPS or gap >= GAP_ABS_ALARM - EPS, now, V_HOLD)
-      local warn  = hold(s, "hVW", growth >= V_WARN - EPS, now, V_HOLD)
+      local alarm = hold(s, "hVA", growth >= V_ALARM - EPS or gap >= GAP_ABS_ALARM - EPS, now, V_HOLD_EFF)
+      local warn  = hold(s, "hVW", growth >= V_WARN - EPS, now, V_HOLD_EFF)
       lvV = level(alarm, warn)
       mV = growth
     else
@@ -190,8 +203,8 @@ local function evaluate(widget, now)
     -- current: fixed levels held for a while
     local lvC, mC = 0, 0
     if s.c then
-      local alarm = hold(s, "hCA", s.c >= C_ALARM - EPS, now, C_HOLD)
-      local warn  = hold(s, "hCW", s.c >= C_WARN - EPS, now, C_HOLD)
+      local alarm = hold(s, "hCA", s.c >= C_ALARM - EPS, now, C_HOLD_EFF)
+      local warn  = hold(s, "hCW", s.c >= C_WARN - EPS, now, C_HOLD_EFF)
       lvC = level(alarm, warn)
       mC = s.c
     else
@@ -325,7 +338,13 @@ local function wakeup(widget)
     if evaluate(widget, now) then changed = true end
   end
 
-  if changed then lcd.invalidate() end
+  -- redraw at most every MIN_REDRAW seconds (protects against bursts of updates)
+  if changed then widget.dirty = true end
+  if widget.dirty and now - widget.lastDraw >= MIN_REDRAW then
+    widget.dirty = false
+    widget.lastDraw = now
+    lcd.invalidate()
+  end
 end
 
 ------------------------------------------------------------
