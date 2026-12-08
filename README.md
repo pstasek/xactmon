@@ -1,20 +1,39 @@
-An Ethos lua widget showing potentially critical values of Xact servos telemetry.
+# Xact Servo Monitor
+An Ethos Lua widget showing a summary of potentially critical values across Xact servo telemetry.
 
-The widget is designed to be zero config, compact to populate even a small-size widget 200x86 px and autoscans available Xact sensors based on Physical and Application ID. It's focused on pre-flight check, when a user can observe the values for any irregularities when moving the surfaces on the ground. 
+<img width="2504" height="1203" alt="image" src="https://github.com/user-attachments/assets/8c2776ea-fd4a-4b09-9c99-1bde13ad552f" />
 
-The premise:
-Significant voltage drop on a single servo means problem with connection, steady current can be a blocked linkage, servos fighting against each other, gearing issues, increasing temperature could be a sign of overload.
+## The premise:
+A significant voltage drop on a single servo can indicate a connection issue; steady current can indicate a blocked linkage, servos fighting each other, or gearing issues; rising temperature could signal overload. The widget is designed to be zero config, compact enough to populate even a small-size widget 200x86 px and autoscans available Xact sensors based on Physical and Application ID. It's focused on a *pre-flight check*, when a user can observe the values for any irregularities when moving the surfaces on the ground. 
 
-Showing the lowest servo voltage, highest current and highest temperature in three columns. Both immediate and peaks. Furthermore, the widget shows alert on suspicious values. At this moment only colours and symbols, no distractions in flight.
+This widget displays the immediate and latched (peak) values in three columns along with the servo name where the event occurred:
+- Lowest servo voltage
+- Highest servo current
+- Highest servo temperature
 
-Warnings (yellow) and alarms (red) replace rows 1-2 of a column:
+Furthermore, the widget shows warnings and alerts on suspicious values. At this moment only colours and symbols, no distractions in flight.
+
+Warnings (yellow) and alarms (red) replace rows 1-2 of a column:  
 - "!NAME"  an alert is active right now
 - "*NAME"  an alert happened earlier since the widget was loaded (latched)
 
-Servos are found by Physical ID + Application ID:
-- servo n  ->  Physical ID = n,  Application ID = 0x6800 + n
-- (channel 1: 01 / 6801, channel 2: 02 / 6802, ...)
+- prolonged voltage gap between servos
+- steady excessive current draw
+- excessive absolute temperature and rise
 
-Installation:
+Thresholds can be fine-tuned in the code's settings area; it's up to discussion whether they should be configurable for each model.
 
-Place the main.lua file in scripts/xactmon directory, insert the Xact Servo Monitor widget on the screen.
+Servos are found by Physical ID + Application ID:  
+servo n  ->  Physical ID = n,  Application ID = 0x6800 + n  
+| Channel | physId | appId |
+| --- | --- | --- |
+| 1  | 01 | 6801 |
+| 2  | 02 | 6802 |
+| 3  | 03 | 6803 |
+| etc... |||
+## Installation:
+- Place the main.lua file in the scripts/xactmon directory
+- Insert the Xact Servo Monitor widget on the screen
+- Set the Xact Servo Physical and Application IDs according to the above
+- Discover the telemetry sensors
+- Name the sensors as required; the widget shows only the text before first space
