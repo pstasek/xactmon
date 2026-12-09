@@ -26,6 +26,8 @@ local START_DELAY = 2        -- seconds to wait after loading before the first l
 local SHORT_NAMES = true     -- show only the first word of the sensor name ("S7THR Volt" -> "S7THR")
 local DEBUG_PRINT = false    -- print found sensors to the console/simulator log
 local LATCH_ALERTS = true    -- keep showing an alert after it has gone away
+local USE_TINTS    = true    -- coloured column backgrounds (false = plain, theme colours)
+local THEME_MODE   = "auto"  -- "auto" (ask the radio), "dark" or "light": picks the tint palette
 
 -- Telemetry timing. Sensors hold their last value until the next update, and
 -- the update rate can be slow or irregular (data rate setting / servo firmware).
@@ -352,24 +354,60 @@ end
 ------------------------------------------------------------
 local FONT_CANDIDATES = { FONT_STD, FONT_S, FONT_XS, FONT_XXS }  -- biggest first
 
+-- share of the widget height used by each row
+local R1, R2, R3 = 0.20, 0.34, 0.19      -- name now, value now, name ever (row 4 gets the rest)
+
 local function textHeight(font)
   lcd.font(font)
   local _, th = lcd.getTextSize("0")
   return th
 end
 
--- Pick the biggest font whose height fits one row; the "small" font is one step down.
+-- biggest font whose height fits into rowH pixels
+local function bestFont(rowH)
+  local pick = FONT_CANDIDATES[#FONT_CANDIDATES]
+  for _, f in ipairs(FONT_CANDIDATES) do
+    if textHeight(f) <= rowH then pick = f; break end
+  end
+  return pick
+end
+
 local function pickFonts(widget, w, h)
   if widget.fw == w and widget.fh == h then return end
-  local rowH = h / 4
-  local big = #FONT_CANDIDATES
-  for i, f in ipairs(FONT_CANDIDATES) do
-    if textHeight(f) <= rowH then big = i; break end
-  end
-  local small = math.min(big + 1, #FONT_CANDIDATES)
-  widget.fBig, widget.fSmall = FONT_CANDIDATES[big], FONT_CANDIDATES[small]
-  widget.hBig, widget.hSmall = textHeight(widget.fBig), textHeight(widget.fSmall)
+  widget.fSmall = bestFont(h * R3)
+  widget.fBig   = bestFont(h * R2)
+  widget.hSmall = textHeight(widget.fSmall)
+  widget.hBig   = textHeight(widget.fBig)
   widget.fw, widget.fh = w, h
+end
+
+local function isDark()
+  if THEME_MODE == "dark" then return true end
+  if THEME_MODE == "light" then return false end
+  if lcd.darkMode then return lcd.darkMode() end
+  return true
+end
+
+local function makePalette(dark)
+  local rgb = lcd.RGB
+  local p = {}
+  if dark then
+    p.now  = { rgb(32, 48, 80), rgb(32, 64, 48), rgb(82, 54, 32) }
+    p.ever = { rgb(22, 32, 54), rgb(22, 44, 34), rgb(56, 38, 22) }
+    p.text = rgb(235, 235, 235)
+    p.dim  = rgb(150, 155, 165)
+  else
+    p.now  = { rgb(200, 218, 248), rgb(200, 236, 212), rgb(250, 224, 196) }
+    p.ever = { rgb(222, 233, 251), rgb(222, 244, 230), rgb(252, 236, 220) }
+    p.text = rgb(15, 15, 20)
+    p.dim  = rgb(95, 100, 110)
+  end
+  p.strip     = { rgb(70, 130, 255), rgb(60, 200, 110), rgb(255, 150, 50) }
+  p.warn      = rgb(255, 190, 0)
+  p.warnText  = rgb(20, 20, 20)
+  p.alarm     = rgb(220, 30, 30)
+  p.alarmText = rgb(255, 255, 255)
+  return p
 end
 
 local function shorten(name)
@@ -391,47 +429,52 @@ local function fmtVal(val, fmt, unit)
   return string.format(fmt, val) .. unit
 end
 
--- 0 = normal text colour, 1 = warning (yellow), 2 = alarm (red)
-local function setColor(lvl)
-  if lvl == 2 then
-    lcd.color(lcd.RGB(255, 40, 40))
-  elseif lvl == 1 then
-    lcd.color(lcd.RGB(255, 190, 0))
-  elseif THEME_DEFAULT_COLOR then
-    lcd.color(lcd.themeColor(THEME_DEFAULT_COLOR))
-  end
+local function useThemeText()
+  if THEME_DEFAULT_COLOR then lcd.color(lcd.themeColor(THEME_DEFAULT_COLOR)) end
 end
 
 local function paint(widget)
   local w, h = lcd.getWindowSize()
 
   if widget.found == 0 then
-    setColor(0)
+    useThemeText()
     lcd.font(FONT_CANDIDATES[#FONT_CANDIDATES - 1] or FONT_CANDIDATES[1])
     lcd.drawText(w / 2, h / 2 - 8, "No Xact sensors", CENTERED)
     return
   end
 
   pickFonts(widget, w, h)
-  local rowH = h / 4
-  local colW = w / 3
-  local maxW = colW - 2
+
+  local dark = isDark()
+  if widget.pal == nil or widget.palDark ~= dark then
+    widget.pal = makePalette(dark)
+    widget.palDark = dark
+  end
+  local pal = widget.pal
+
+  local rowName, rowVal, rowEvName = h * R1, h * R2, h * R3
+  local nowH = math.floor(rowName + rowVal)       -- rows 1-2 ("now" band)
+  local rowEvVal = h - nowH - rowEvName            -- row 4
+  local stripH = math.max(2, math.floor(h * 0.04))
+  local tri = (lcd.drawFilledTriangle ~= nil)
 
   local cols = {
-    { widget.vName,   widget.vVal,   "%.2f", "V",          "<", widget.mnVName, widget.mnVVal },
-    { widget.aName,   widget.aVal,   "%.2f", "A",          ">", widget.mxAName, widget.mxAVal },
-    { widget.tName,   widget.tVal,   "%.0f", widget.tUnit, ">", widget.mxTName, widget.mxTVal },
+    { widget.vName,   widget.vVal,   "%.2f", "V",          widget.mnVName, widget.mnVVal, false },
+    { widget.aName,   widget.aVal,   "%.2f", "A",          widget.mxAName, widget.mxAVal, true },
+    { widget.tName,   widget.tVal,   "%.0f", widget.tUnit, widget.mxTName, widget.mxTVal, true },
   }
 
   for c = 1, 3 do
     local col = cols[c]
-    local cx = math.floor((c - 0.5) * colW)
     local unit = col[4]
+    local x0 = math.floor((c - 1) * w / 3) + 1
+    local cw = math.floor(c * w / 3) - math.floor((c - 1) * w / 3) - 2
+    local cx = x0 + math.floor(cw / 2)
+    local maxW = cw - 2
 
     -- rows 1-2: an alert if there is one, otherwise the current extreme
     local nameTxt = shorten(col[1])
     local valTxt = fmtVal(col[2], col[3], unit)
-    local lvl = 0
     local an, al, av, prefix = 0, 0, 0, ""
     if widget.liveL[c] > 0 then
       an, al, av, prefix = widget.liveN[c], widget.liveL[c], widget.liveV[c], "!"
@@ -439,28 +482,61 @@ local function paint(widget)
       an, al, av, prefix = widget.latN[c], widget.latL[c], widget.latV[c], "*"
     end
     if al > 0 then
-      lvl = al
       nameTxt = prefix .. shorten(widget.srv[an].nm[KINDS[c]])
       valTxt = fmtVal(av, col[3], unit)
     end
 
-    setColor(lvl)
-    lcd.font(widget.fSmall)
-    lcd.drawText(cx, math.floor((rowH - widget.hSmall) / 2),
-      fit(nameTxt, maxW), CENTERED)
+    -- backgrounds
+    local textCol = pal.text
+    if al == 2 then
+      lcd.color(pal.alarm); lcd.drawFilledRectangle(x0, 0, cw, nowH); textCol = pal.alarmText
+    elseif al == 1 then
+      lcd.color(pal.warn); lcd.drawFilledRectangle(x0, 0, cw, nowH); textCol = pal.warnText
+    elseif USE_TINTS then
+      lcd.color(pal.now[c]); lcd.drawFilledRectangle(x0, 0, cw, nowH)
+    end
+    if USE_TINTS then
+      lcd.color(pal.ever[c]); lcd.drawFilledRectangle(x0, nowH, cw, h - nowH)
+      lcd.color(pal.strip[c]); lcd.drawFilledRectangle(x0, 0, cw, stripH)
+    end
 
+    -- row 1: name, row 2: value
+    if USE_TINTS or al > 0 then lcd.color(textCol) else useThemeText() end
+    lcd.font(widget.fSmall)
+    lcd.drawText(cx, math.floor(stripH + (rowName - stripH - widget.hSmall) / 2),
+      fit(nameTxt, maxW), CENTERED)
     lcd.font(widget.fBig)
-    lcd.drawText(cx, math.floor(rowH + (rowH - widget.hBig) / 2),
+    lcd.drawText(cx, math.floor(rowName + (rowVal - widget.hBig) / 2),
       fit(valTxt, maxW), CENTERED)
 
-    -- rows 3-4: extreme over time
-    setColor(0)
+    -- row 3: marker + name of the extreme over time
+    if USE_TINTS then lcd.color(pal.dim) else useThemeText() end
     lcd.font(widget.fSmall)
-    lcd.drawText(cx, math.floor(2 * rowH + (rowH - widget.hSmall) / 2),
-      fit(col[5] .. shorten(col[6]), maxW), CENTERED)
+    local evTxt = shorten(col[5])
+    local y3 = nowH
+    local ty = math.floor(y3 + (rowEvName - widget.hSmall) / 2)
+    if tri then
+      local s = math.max(4, math.floor(widget.hSmall * 0.5))
+      evTxt = fit(evTxt, maxW - s - 3)
+      local tw = lcd.getTextSize(evTxt)
+      local xs = cx - math.floor((s + 3 + tw) / 2)
+      local ym = math.floor(y3 + rowEvName / 2)
+      if USE_TINTS then lcd.color(pal.strip[c]) end
+      if col[7] then   -- maximum: triangle pointing up
+        lcd.drawFilledTriangle(xs, ym + math.floor(s / 2), xs + s, ym + math.floor(s / 2), xs + math.floor(s / 2), ym - math.floor(s / 2))
+      else             -- minimum: triangle pointing down
+        lcd.drawFilledTriangle(xs, ym - math.floor(s / 2), xs + s, ym - math.floor(s / 2), xs + math.floor(s / 2), ym + math.floor(s / 2))
+      end
+      if USE_TINTS then lcd.color(pal.dim) else useThemeText() end
+      lcd.drawText(xs + s + 3, ty, evTxt)
+    else
+      local mark = col[7] and ">" or "<"
+      lcd.drawText(cx, ty, fit(mark .. evTxt, maxW), CENTERED)
+    end
 
-    lcd.drawText(cx, math.floor(3 * rowH + (rowH - widget.hSmall) / 2),
-      fit(fmtVal(col[7], col[3], unit), maxW), CENTERED)
+    -- row 4: extreme value over time
+    lcd.drawText(cx, math.floor(nowH + rowEvName + (rowEvVal - widget.hSmall) / 2),
+      fit(fmtVal(col[6], col[3], unit), maxW), CENTERED)
   end
 end
 
