@@ -32,7 +32,7 @@ servo n  ->  Physical ID = n,  Application ID = 0x6800 + n
 | 3  | 03 | 6803 |
 | etc... |||
 ## Installation:
-- Place the main.lua file in the scripts/xactmon directory
+- Download the release zip and install using FrSky Suite
 - Insert the Xact Servo Monitor widget on the screen
 - Set the Xact Servo Physical and Application IDs according to the above
 - Discover the telemetry sensors
