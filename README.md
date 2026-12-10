@@ -40,7 +40,7 @@ For example:
 - Throttle servo temperature named "T temp" will display as "T" in third column
 
 ## Installation:
-- Download the release zip and install using FrSky Suite
+- Download the [release](https://github.com/pstasek/xactmon/releases) zip and install using FrSky Suite
 - Insert the Xact Servo Monitor widget on the screen
 - Set the Xact Servo Physical and Application IDs according to the above
 - Discover the telemetry sensors
