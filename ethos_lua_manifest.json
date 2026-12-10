@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "name": "Xact servo monitor",
+  "key": "net.pstasek.xactmon",
+  "version": "0.9.0",
+  "releaseNotes": {
+    "format": "markdown",
+    "content": "## v0.9.0\n\n- First public pre-release\n- test thoroughly before flying"
+  },
+  "folder": "xactmon",
+  "files": [
+    "main.lua",
+    "README.md"
+  ]
+}
