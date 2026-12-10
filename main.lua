@@ -23,6 +23,7 @@ local RESCAN_SECS = 3        -- retry looking for sensors every N seconds
 local SCAN_STEP   = 2        -- sensor lookups per wakeup (lower = gentler)
 local SUB_MAX     = 7        -- sub-IDs 0..SUB_MAX are tried for each servo
 local START_DELAY = 2        -- seconds to wait after loading before the first lookup
+local LOST_TIMEOUT = 30       -- s without ANY value change = telemetry lost (only used if the radio cannot report sensor state)
 local SHORT_NAMES = true     -- show only the first word of the sensor name ("S7THR Volt" -> "S7THR")
 local DEBUG_PRINT = false    -- print found sensors to the console/simulator log
 local LATCH_ALERTS = true    -- keep showing an alert after it has gone away
@@ -59,6 +60,7 @@ local T_ALARM_ABS = 70       -- C absolute alarm
 local RISE_WARN   = 8        -- C rise within 60 s -> warning
 local RISE_ALARM  = 12       -- C rise within 60 s -> alarm
 local T_HOLD      = 2        -- seconds
+local RISE_FROM   = 50       -- C, the rise check only applies at or above this temperature
 ------------------------------------------------------------
 
 local EPS = 0.001
@@ -102,7 +104,7 @@ local function scanStep(widget)
         local kind = classify(src)
         if kind then
           widget.seen[name] = true
-          local entry = { src = src, kind = kind, n = n, name = name }
+          local entry = { src = src, kind = kind, n = n, name = name, hasState = (src.state ~= nil) }
           if kind == "temp" then
             entry.isF = (src:unit() == UNIT_FAHRENHEIT)
             entry.unit = src:stringUnit()
@@ -130,6 +132,7 @@ local function create()
     sensors = {}, found = 0, srv = srv,
     lastScan = -100, scanning = false, scanPos = 0, seen = {},
     startAt = os.clock() + START_DELAY,
+    lastChange = os.clock(),
     -- current extreme sensor of each kind
     vName = nil, vVal = nil,
     aName = nil, aVal = nil,
@@ -225,13 +228,16 @@ local function evaluate(widget, now)
         s.lastPush = now
       end
       local rise = s.rise or 0
-      local alarm = hold(s, "hTA", s.t >= T_ALARM_ABS or rise >= RISE_ALARM - EPS, now, T_HOLD)
-      local warn  = hold(s, "hTW", s.t >= T_WARN_ABS or rise >= RISE_WARN - EPS, now, T_HOLD)
+      local fast = s.t >= RISE_FROM      -- a quick rise only counts once the servo is hot
+      local alarm = hold(s, "hTA", s.t >= T_ALARM_ABS or (fast and rise >= RISE_ALARM - EPS), now, T_HOLD)
+      local warn  = hold(s, "hTW", s.t >= T_WARN_ABS or (fast and rise >= RISE_WARN - EPS), now, T_HOLD)
       lvT = level(alarm, warn)
       mT = s.t
     else
       hold(s, "hTA", false, now, 0)
       hold(s, "hTW", false, now, 0)
+      -- no data (telemetry off): forget the temperature history
+      s.tn, s.ti, s.lastPush, s.rise = 0, 1, nil, nil
     end
 
     s.lv[1], s.lv[2], s.lv[3] = lvV, lvC, lvT
@@ -290,8 +296,18 @@ local function wakeup(widget)
   local vName, vVal, aName, aVal, tName, tVal = nil, nil, nil, nil, nil, nil
   local tUnit = widget.tUnit
 
+  -- Telemetry on/off: use the sensor state when the radio reports it, otherwise
+  -- treat "no value changed anywhere for LOST_TIMEOUT seconds" as lost.
+  local stale = (now - widget.lastChange) > LOST_TIMEOUT
+  local anyChange = false
   for _, e in ipairs(widget.sensors) do
     local v = e.src:value()
+    if e.hasState then
+      if e.src:state() == false then v = nil end
+    else
+      if v ~= e.last then e.last = v; anyChange = true end
+      if stale then v = nil end
+    end
     if v ~= nil then
       local s = srv[e.n]
       if e.kind == "volt" then
@@ -307,6 +323,8 @@ local function wakeup(widget)
       end
     end
   end
+
+  if anyChange then widget.lastChange = now end
 
   local changed = false
 
