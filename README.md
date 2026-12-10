@@ -1,7 +1,8 @@
 # Xact Servo Monitor
 An Ethos Lua widget showing a summary of potentially critical values across Xact servo telemetry.
 
-<img width="2504" height="1203" alt="image" src="https://github.com/user-attachments/assets/8c2776ea-fd4a-4b09-9c99-1bde13ad552f" />
+<img width="2688" height="1512" alt="xactmon_screenshot" src="https://github.com/user-attachments/assets/fb25ea13-076f-4a66-abb1-d4046a966ade" />
+
 
 ## The premise:
 A significant voltage drop on a single servo can indicate a connection issue; steady current can indicate a blocked linkage, servos fighting each other, or gearing issues; rising temperature could signal overload. The widget is designed to be zero config, compact enough to populate even a small-size widget 200x86 px and autoscans available Xact sensors based on Physical and Application ID. It's focused on a *pre-flight check*, when a user can observe the values for any irregularities when moving the surfaces on the ground. 
