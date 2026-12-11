@@ -20,6 +20,8 @@ Warnings (yellow) and alarms (red) are indicated by a background colour change:
 * **`!NAME`** – an alert is currently active
 * **`*NAME`** – an alert occurred earlier since the widget was loaded (latched)
 
+<img width="256" height="114" alt="image" src="https://github.com/user-attachments/assets/8124eed4-f44c-40e8-889d-58da5df714f4" />
+
 Monitored conditions:
 * Prolonged voltage gap between servos
 * Steady excessive current draw
