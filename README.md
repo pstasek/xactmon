@@ -4,44 +4,50 @@ An Ethos Lua widget showing a summary of potentially critical values across Xact
 <img width="2688" height="1512" alt="xactmon_screenshot" src="https://github.com/user-attachments/assets/fb25ea13-076f-4a66-abb1-d4046a966ade" />
 
 
-## The premise:
-A significant voltage drop on a single servo can indicate a connection issue; steady current can indicate a blocked linkage, servos fighting each other, or gearing issues; rising temperature could signal overload. The widget is designed to be zero config, compact enough to populate even a small-size widget 200x86 px and autoscans available Xact sensors based on Physical and Application ID. It's focused on a *pre-flight check*, when a user can observe the values for any irregularities when moving the surfaces on the ground. 
+### Overview
+A significant voltage drop on a single servo can indicate a wiring or connection issue; steady excessive current draw can point to a blocked linkage, servos fighting each other, or damaged gearing; and a rising temperature can signal an overload. 
 
-This widget displays the immediate and latched (peak) values in three columns along with the servo name where the event occurred:
-- Lowest servo voltage of all servos (blue)
-- Highest servo current of all servos (green)
-- Highest servo temperature of all servos (amber)
+The widget is designed to be zero-config, compact enough to fit even a small 200×86 px widget slot, and automatically scans for available Xact sensors based on their Physical and Application IDs. It is primarily focused on pre-flight checks, allowing the pilot to monitor values for any irregularities while moving the control surfaces on the ground.
 
-Furthermore, the widget shows warnings and alerts on suspicious values. At this moment only colours and symbols, no distractions in flight. The thresholds are tweaked to be useful during ground tests but are also based on analysis of several log files recorded during unevetful flights with Xact BLS540xH servos.
+The widget displays both immediate and latched (peak) values in three columns, along with the name of the servo where the event occurred:
+* **Lowest voltage** across all servos (blue)
+* **Highest current** across all servos (green)
+* **Highest temperature** across all servos (amber)
 
-Warnings (yellow) and alarms (red) are indicated by background colour change:  
-- "!NAME"  an alert is active right now
-- "*NAME"  an alert happened earlier since the widget was loaded (latched)
+Additionally, the widget highlights suspicious values using warnings and alerts. Currently, it relies solely on colour changes and symbols to avoid distracting the pilot during flight. The thresholds are tuned to be practical for ground testing while also being derived from analysing log files recorded during uneventful flights with Xact BLS540xH servos.
 
-- prolonged voltage gap between servos
-- steady excessive current draw
-- excessive absolute temperature and rise
+Warnings (yellow) and alarms (red) are indicated by a background colour change:
+* **`!NAME`** – an alert is currently active
+* **`*NAME`** – an alert occurred earlier since the widget was loaded (latched)
 
-If necessary, thresholds can be fine-tuned in the code's settings area; it's up to discussion whether they should be configurable for each model.
+Monitored conditions:
+* Prolonged voltage gap between servos
+* Steady excessive current draw
+* Excessive absolute temperature and rapid temperature rise
 
-Servos are found by Physical ID + Application ID, ensure the servos are configured according to the guidelines below:  
-servo n  ->  Physical ID = n,  Application ID = 0x6800 + n  
+If necessary, the thresholds can be fine-tuned directly in the settings section of the script (whether they should be configurable per model remains open for discussion).
+
+### Servo ID Configuration
+Servos are detected by their **Physical ID + Application ID** pair. Ensure your servos are configured according to the following rule:
+
+**servo `n` → Physical ID = `n`, Application ID = `0x6800 + n`**
+
 | Channel | physId | appId |
-| --- | --- | --- |
-| 1  | 01 | 6801 |
-| 2  | 02 | 6802 |
-| 3  | 03 | 6803 |
-| etc... |||
+| :--- | :--- | :--- |
+| 1 | 01 | 6801 |
+| 2 | 02 | 6802 |
+| 3 | 03 | 6803 |
+| etc. | ... | ... |
 
-It's advised to give the discovered sensors reasonable names, the widget shows the sensor name where the maximum/minimum occured above each value.
-For example: 
-- Left Aileron servo voltage named "AL Volt" will display as "AL" in first column
-- Servo number 1 current named "SRV1 Curr" will diplay as "SRV1" in second column
-- Throttle servo temperature named "T temp" will display as "T" in third column
+### Sensor Naming
+It is recommended to give the discovered sensors meaningful names, as the widget displays the sensor name where the minimum/maximum occurred above each value (only the text before the first space is shown). For example:
+* Left aileron servo voltage named `AL Volt` will display as **`AL`** in the first column
+* Servo number 1 current named `SRV1 Curr` will display as **`SRV1`** in the second column
+* Throttle servo temperature named `T temp` will display as **`T`** in the third column
 
-## Installation:
-- Download the [release](https://github.com/pstasek/xactmon/releases) zip and install using FrSky Suite
-- Insert the Xact Servo Monitor widget on the screen
-- Set the Xact Servo Physical and Application IDs according to the above
-- Discover the telemetry sensors
-- Name the sensors as required; the widget shows only the text before first space
+### Installation
+1. Download the release `.zip` archive and install it using **FrSky Suite**.
+2. Add the **Xact Servo Monitor** widget to your screen.
+3. Configure the Xact Servo Physical and Application IDs as shown in the table above.
+4. Run telemetry sensor discovery (*Discover new sensors*).
+5. Rename the sensors as required (the widget only displays the text before the first space).
