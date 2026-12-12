@@ -111,6 +111,13 @@ local function scanStep(widget)
           end
           widget.sensors[#widget.sensors + 1] = entry
           widget.srv[n].nm[kind] = name
+          -- honour the number of decimals configured in the sensor
+          if src.decimals then
+            local dec = src:decimals()
+            if type(dec) == "number" and dec >= 0 and dec <= 3 then
+              widget.fmt[kind] = "%." .. math.floor(dec) .. "f"
+            end
+          end
           widget.found = widget.found + 1
           if DEBUG_PRINT then
             print(string.format("Xact: %s  phys=%02X app=%04X sub=%d kind=%s",
@@ -130,6 +137,7 @@ local function create()
   end
   return {
     sensors = {}, found = 0, srv = srv,
+    fmt = { volt = "%.1f", amp = "%.1f", temp = "%.0f" },   -- used if the sensor does not tell
     lastScan = -100, scanning = false, scanPos = 0, seen = {},
     startAt = os.clock() + START_DELAY,
     lastChange = os.clock(),
@@ -477,31 +485,39 @@ local function paint(widget)
   local tri = (lcd.drawFilledTriangle ~= nil)
 
   local cols = {
-    { widget.vName,   widget.vVal,   "%.2f", "V",          widget.mnVName, widget.mnVVal, false },
-    { widget.aName,   widget.aVal,   "%.2f", "A",          widget.mxAName, widget.mxAVal, true },
-    { widget.tName,   widget.tVal,   "%.0f", widget.tUnit, widget.mxTName, widget.mxTVal, true },
+    { widget.vName,   widget.vVal,   widget.mnVName, widget.mnVVal, false },
+    { widget.aName,   widget.aVal,   widget.mxAName, widget.mxAVal, true },
+    { widget.tName,   widget.tVal,   widget.mxTName, widget.mxTVal, true },
   }
 
   for c = 1, 3 do
     local col = cols[c]
-    local unit = col[4]
+    local kind = KINDS[c]
+    local fmt = widget.fmt[kind]
+    local unit = "V"
+    if c == 2 then unit = "A" elseif c == 3 then unit = widget.tUnit end
     local x0 = math.floor((c - 1) * w / 3) + 1
     local cw = math.floor(c * w / 3) - math.floor((c - 1) * w / 3) - 2
     local cx = x0 + math.floor(cw / 2)
     local maxW = cw - 2
 
-    -- rows 1-2: an alert if there is one, otherwise the current extreme
+    -- upper rows: the alert that is active right now, otherwise the live extreme
     local nameTxt = shorten(col[1])
-    local valTxt = fmtVal(col[2], col[3], unit)
-    local an, al, av, prefix = 0, 0, 0, ""
-    if widget.liveL[c] > 0 then
-      an, al, av, prefix = widget.liveN[c], widget.liveL[c], widget.liveV[c], "!"
-    elseif widget.latL[c] > 0 then
-      an, al, av, prefix = widget.latN[c], widget.latL[c], widget.latV[c], "*"
-    end
+    local valTxt = fmtVal(col[2], fmt, unit)
+    local al = widget.liveL[c]
     if al > 0 then
-      nameTxt = prefix .. shorten(widget.srv[an].nm[KINDS[c]])
-      valTxt = fmtVal(av, col[3], unit)
+      nameTxt = shorten(widget.srv[widget.liveN[c]].nm[kind])
+      valTxt = fmtVal(widget.liveV[c], fmt, unit)
+    end
+
+    -- lower rows: a latched alert (worse than what is active now) or the extreme over time
+    local ll = widget.latL[c]
+    local showLat = (ll > 0 and ll > al)
+    local evName = shorten(col[3])
+    local evVal = fmtVal(col[4], fmt, unit)
+    if showLat then
+      evName = shorten(widget.srv[widget.latN[c]].nm[kind])
+      evVal = fmtVal(widget.latV[c], fmt, unit)
     end
 
     -- backgrounds
@@ -513,8 +529,18 @@ local function paint(widget)
     elseif USE_TINTS then
       lcd.color(pal.now[c]); lcd.drawFilledRectangle(x0, 0, cw, nowH)
     end
-    if USE_TINTS then
+    local lowCol = pal.dim
+    if showLat then
+      if ll == 2 then
+        lcd.color(pal.alarm); lowCol = pal.alarmText
+      else
+        lcd.color(pal.warn); lowCol = pal.warnText
+      end
+      lcd.drawFilledRectangle(x0, nowH, cw, h - nowH)
+    elseif USE_TINTS then
       lcd.color(pal.ever[c]); lcd.drawFilledRectangle(x0, nowH, cw, h - nowH)
+    end
+    if USE_TINTS then
       lcd.color(pal.strip[c]); lcd.drawFilledRectangle(x0, 0, cw, stripH)
     end
 
@@ -527,35 +553,57 @@ local function paint(widget)
     lcd.drawText(cx, math.floor(rowName + (rowVal - widget.hBig) / 2),
       fit(valTxt, maxW), CENTERED)
 
-    -- row 3: marker + name of the extreme over time
-    if USE_TINTS then lcd.color(pal.dim) else useThemeText() end
+    -- row 3: marker (triangle, or "!" for a latched alert) + name
+    local function lowText()
+      if USE_TINTS or showLat then lcd.color(lowCol) else useThemeText() end
+    end
+    lowText()
     lcd.font(widget.fSmall)
-    local evTxt = shorten(col[5])
     local y3 = nowH
     local ty = math.floor(y3 + (rowEvName - widget.hSmall) / 2)
-    if tri then
+    if showLat or tri then
       local s = math.max(4, math.floor(widget.hSmall * 0.5))
-      evTxt = fit(evTxt, maxW - s - 3)
-      local tw = lcd.getTextSize(evTxt)
+      if showLat then s = lcd.getTextSize("!") end
+      evName = fit(evName, maxW - s - 3)
+      local tw = lcd.getTextSize(evName)
       local xs = cx - math.floor((s + 3 + tw) / 2)
-      local ym = math.floor(y3 + rowEvName / 2)
-      if USE_TINTS then lcd.color(pal.strip[c]) end
-      if col[7] then   -- maximum: triangle pointing up
-        lcd.drawFilledTriangle(xs, ym + math.floor(s / 2), xs + s, ym + math.floor(s / 2), xs + math.floor(s / 2), ym - math.floor(s / 2))
-      else             -- minimum: triangle pointing down
-        lcd.drawFilledTriangle(xs, ym - math.floor(s / 2), xs + s, ym - math.floor(s / 2), xs + math.floor(s / 2), ym + math.floor(s / 2))
+      if showLat then
+        lcd.drawText(xs, ty, "!")
+      else
+        local ym = math.floor(y3 + rowEvName / 2)
+        local hs = math.floor(s / 2)
+        if USE_TINTS then lcd.color(pal.strip[c]) end
+        if col[5] then   -- maximum: triangle pointing up
+          lcd.drawFilledTriangle(xs, ym + hs, xs + s, ym + hs, xs + hs, ym - hs)
+        else             -- minimum: triangle pointing down
+          lcd.drawFilledTriangle(xs, ym - hs, xs + s, ym - hs, xs + hs, ym + hs)
+        end
+        lowText()
       end
-      if USE_TINTS then lcd.color(pal.dim) else useThemeText() end
-      lcd.drawText(xs + s + 3, ty, evTxt)
+      lcd.drawText(xs + s + 3, ty, evName)
     else
-      local mark = col[7] and ">" or "<"
-      lcd.drawText(cx, ty, fit(mark .. evTxt, maxW), CENTERED)
+      local mark = col[5] and ">" or "<"
+      lcd.drawText(cx, ty, fit(mark .. evName, maxW), CENTERED)
     end
 
-    -- row 4: extreme value over time
+    -- row 4: value
     lcd.drawText(cx, math.floor(nowH + rowEvName + (rowEvVal - widget.hSmall) / 2),
-      fit(fmtVal(col[6], col[3], unit), maxW), CENTERED)
+      fit(evVal, maxW), CENTERED)
   end
+end
+
+-- Context menu entry "Reset": forget the latched warnings and alarms
+local function resetLatched(widget)
+  for c = 1, 3 do
+    widget.latN[c], widget.latL[c], widget.latV[c] = 0, 0, 0
+  end
+  widget.dirty = true          -- redraw on the next wakeup
+end
+
+local function menu(widget)
+  return {
+    { "Reset", function() resetLatched(widget) end },
+  }
 end
 
 local function init()
@@ -565,6 +613,7 @@ local function init()
     create = create,
     wakeup = wakeup,
     paint = paint,
+    menu = menu,
   })
 end
 
