@@ -48,7 +48,7 @@ It is recommended to give the discovered sensors meaningful names, as the widget
 * Throttle servo temperature named `T temp` will display as **`T`** in the third column
 
 ### Installation
-1. Download the release `.zip` archive and install it using **FrSky Suite**.
+1. Download the [release](https://github.com/pstasek/xactmon/releases) `.zip` archive and install it using **FrSky Suite**.
 2. Add the **Xact Servo Monitor** widget to your screen.
 3. Configure the Xact Servo Physical and Application IDs as shown in the table above.
 4. Run telemetry sensor discovery (*Discover new sensors*).
