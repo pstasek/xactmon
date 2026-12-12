@@ -1,8 +1,7 @@
 # Xact Servo Monitor
 An Ethos Lua widget showing a summary of potentially critical values across Xact servo telemetry.
 
-<img width="2688" height="1512" alt="xactmon_screenshot" src="https://github.com/user-attachments/assets/fb25ea13-076f-4a66-abb1-d4046a966ade" />
-
+<img width="800" height="480" alt="image" src="https://github.com/user-attachments/assets/338ec756-0869-47d3-b125-43d867d62880" />
 
 ### Overview
 A significant voltage drop on a single servo can indicate a wiring or connection issue; steady excessive current draw can point to a blocked linkage, servos fighting each other, or damaged gearing; and a rising temperature can signal an overload. 
@@ -17,17 +16,19 @@ The widget displays both immediate and latched (peak) values in three columns, a
 Additionally, the widget highlights suspicious values using warnings and alerts. Currently, it relies solely on colour changes and symbols to avoid distracting the pilot during flight. The thresholds are tuned to be practical for ground testing while also being derived from analysing log files recorded during uneventful flights with Xact BLS540xH servos.
 
 Warnings (yellow) and alarms (red) are indicated by a background colour change:
-* **`!NAME`** – an alert is currently active
-* **`*NAME`** – an alert occurred earlier since the widget was loaded (latched)
+* upper row - an alert is currently active
+* lower row – an alert occurred earlier since the widget was loaded (latched)
 
-<img width="256" height="114" alt="image" src="https://github.com/user-attachments/assets/8124eed4-f44c-40e8-889d-58da5df714f4" />
+<img width="284" height="124" alt="image" src="https://github.com/user-attachments/assets/1732debd-24eb-4347-a4ed-608b6406a224" /> <img width="286" height="124" alt="image" src="https://github.com/user-attachments/assets/df605223-7e1e-417a-a5e0-dcd4ae548c0a" />
+
+The latched alerts can be reset through a context menu to display all-time extremes.
 
 Monitored conditions:
 * Prolonged voltage gap between servos
 * Steady excessive current draw
 * Excessive absolute temperature and rapid temperature rise
 
-If necessary, the thresholds can be fine-tuned directly in the settings section of the script (whether they should be configurable per model remains open for discussion).
+If necessary, the thresholds can be fine-tuned directly in the settings section of the script (whether they should be configurable per model remains open for discussion, at this moment I'd like to keep the widget as simple as possible).
 
 ### Servo ID Configuration
 Servos are detected by their **Physical ID + Application ID** pair. Ensure your servos are configured according to the following rule:
