@@ -2,15 +2,16 @@
   "manifestVersion": 1,
   "name": "Xact servo monitor",
   "key": "net.pstasek.xactmon",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "introduction": "Shows lowest voltage, highest current and highest temperature of all autodetected Xact servo sensors. Useful for pre-flight check on the ground to assess a potential servo, linkage or connection issue.",
   "releaseNotes": {
     "format": "markdown",
-    "content": "## v0.9.1\n\n- adjusted decimals handling\n- warnings and alarms are now latched in bottom row\n- reset context menu item added to acknowledge warnings and alarms  \n**Test thoroughly on the ground before flying**"
+    "content": "## v0.9.2\n\n- support for translations\n- thresholds for current can be configured per model\n**Test thoroughly on the ground before flying**"
   },
   "folder": "xactmon",
   "files": [
     "main.lua",
-    "README.md"
+    "README.md",
+    "i18n/**"
   ]
 }
