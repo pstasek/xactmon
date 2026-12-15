@@ -28,7 +28,7 @@ Monitored conditions:
 * Steady excessive current draw
 * Excessive absolute temperature and rapid temperature rise
 
-If necessary, the thresholds can be fine-tuned directly in the settings section of the script (whether they should be configurable per model remains open for discussion, at this moment I'd like to keep the widget as simple as possible).
+If necessary, the thresholds can be fine-tuned directly in the settings section of the script. Current thresholds can be adjusted and stored within model file.
 
 ### Servo ID Configuration
 Servos are detected by their **Physical ID + Application ID** pair. Ensure your servos are configured according to the following rule:
