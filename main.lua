@@ -38,6 +38,7 @@ local THEME_MODE   = "auto"  -- "auto" (ask the radio), "dark" or "light": picks
 local UPDATE_SECS = { volt = 2, amp = 1, temp = 10 }   -- new servo firmware: 0.5 Hz, 1 Hz, 0.1 Hz (older firmware: all 1)
 local V_SAMPLES   = 2
 local C_SAMPLES   = 4
+local C_HOLD_MIN   = math.max(1, math.ceil(C_SAMPLES * UPDATE_SECS.amp))   -- shortest hold time that makes sense
 local MIN_REDRAW  = 0.25     -- seconds, at most one screen redraw per this time
 
 -- Voltage: a servo's gap to the best servo is learned during the first
@@ -49,10 +50,11 @@ local GAP_ABS_ALARM = 0.5    -- V, alarm if a servo is this far below the best o
 local V_HOLD        = 2      -- seconds the condition must last
 local V_STEP        = 0.1    -- voltage resolution of the telemetry (baseline is rounded to this)
 
--- Current (fixed levels, must last C_HOLD seconds)
-local C_WARN  = 0.2          -- A  (unloaded servos on the ground read 0.0 A at rest)
-local C_ALARM = 0.4          -- A
-local C_HOLD  = 4            -- seconds
+-- Current: DEFAULTS only. Warning level, alarm level and hold time can be set
+-- per model on the widget's configuration page (they are saved in the model).
+local DEF_C_WARN  = 0.2      -- A  (unloaded servos on the ground read 0.0 A at rest)
+local DEF_C_ALARM = 0.4      -- A
+local DEF_C_HOLD  = 4        -- seconds
 
 -- Temperature (always evaluated in degrees C)
 local T_WARN_ABS  = 60       -- C absolute warning
@@ -65,9 +67,66 @@ local RISE_FROM   = 50       -- C, the rise check only applies at or above this 
 
 local EPS = 0.001
 local V_HOLD_EFF = math.max(V_HOLD, V_SAMPLES * UPDATE_SECS.volt)
-local C_HOLD_EFF = math.max(C_HOLD, C_SAMPLES * UPDATE_SECS.amp)
 local RISE_STEP  = 10        -- seconds between temperature samples for the rise check
 local RISE_SLOTS = 6         -- RISE_STEP * RISE_SLOTS = 60 s window
+
+-- Texts: built-in English, overridden by i18n/en.lua and then by the file for the
+-- language selected in Ethos (i18n/<locale>.lua). Missing texts fall back to English.
+local TEXT_DEFAULT = {
+  current_warning = "Current warning",
+  current_alarm   = "Current alarm",
+  current_hold    = "Current hold time",
+  unit_ampere     = " A",
+  unit_seconds    = " s",
+  note_tenths     = "Note: current values are in 0.1 A units",
+  no_sensors      = "No Xact sensors",
+  reset           = "Reset",
+}
+
+local I18N_PATHS = { "i18n/", "scripts/xactmon/i18n/", "/scripts/xactmon/i18n/" }
+local textCache, textCacheLocale = nil, nil
+
+local function loadTextFile(name)
+  for _, dir in ipairs(I18N_PATHS) do
+    local ok, chunk = pcall(loadfile, dir .. name .. ".lua")
+    if ok and chunk then
+      local ok2, t = pcall(chunk)
+      if ok2 and type(t) == "table" then return t end
+    end
+  end
+  return nil
+end
+
+local function overlay(target, source)
+  if source then
+    for k, v in pairs(source) do
+      if type(v) == "string" then target[k] = v end
+    end
+  end
+end
+
+-- loaded once shortly after the widget starts (see wakeup), and when the menu or the
+-- configuration page is opened; never while drawing
+local function texts()
+  local locale = "en"
+  if system.getLocale then
+    local l = system.getLocale()
+    if type(l) == "string" and l ~= "" then locale = l:lower() end
+  end
+  if textCache and textCacheLocale == locale then return textCache end
+
+  local t = {}
+  overlay(t, TEXT_DEFAULT)
+  overlay(t, loadTextFile("en"))
+  if locale ~= "en" then
+    local base = locale:match("^(%a+)")            -- "pt-br" -> "pt"
+    local own = loadTextFile(locale)
+    if own == nil and base and base ~= locale then own = loadTextFile(base) end
+    overlay(t, own)
+  end
+  textCache, textCacheLocale = t, locale
+  return t
+end
 
 local KINDS = { "volt", "amp", "temp" }
 
@@ -137,6 +196,7 @@ local function create()
   end
   return {
     sensors = {}, found = 0, srv = srv,
+    cWarn = math.floor(DEF_C_WARN * 10 + 0.5), cAlarm = math.floor(DEF_C_ALARM * 10 + 0.5), cHold = DEF_C_HOLD,
     fmt = { volt = "%.1f", amp = "%.1f", temp = "%.0f" },   -- used if the sensor does not tell
     lastScan = -100, scanning = false, scanPos = 0, seen = {},
     startAt = os.clock() + START_DELAY,
@@ -181,6 +241,11 @@ local function evaluate(widget, now)
   local srv = widget.srv
   local changed = false
 
+  -- current limits from the widget configuration (the alarm is never below the warning)
+  local cWarn  = widget.cWarn / 10
+  local cAlarm = math.max(widget.cAlarm, widget.cWarn) / 10
+  local cHold  = math.max(widget.cHold, C_SAMPLES * UPDATE_SECS.amp)
+
   local vmax = nil
   for n = 1, SERVO_COUNT do
     local v = srv[n].v
@@ -216,8 +281,8 @@ local function evaluate(widget, now)
     -- current: fixed levels held for a while
     local lvC, mC = 0, 0
     if s.c then
-      local alarm = hold(s, "hCA", s.c >= C_ALARM - EPS, now, C_HOLD_EFF)
-      local warn  = hold(s, "hCW", s.c >= C_WARN - EPS, now, C_HOLD_EFF)
+      local alarm = hold(s, "hCA", s.c >= cAlarm - EPS, now, cHold)
+      local warn  = hold(s, "hCW", s.c >= cWarn - EPS, now, cHold)
       lvC = level(alarm, warn)
       mC = s.c
     else
@@ -285,6 +350,12 @@ local function wakeup(widget)
 
   -- give telemetry a moment to settle after the widget is loaded
   if now < widget.startAt then return end
+
+  -- translated texts, read once (until then the built-in English is used)
+  if textCache == nil then
+    texts()
+    widget.dirty = true
+  end
 
   if widget.scanning then
     scanStep(widget)
@@ -465,7 +536,8 @@ local function paint(widget)
   if widget.found == 0 then
     useThemeText()
     lcd.font(FONT_CANDIDATES[#FONT_CANDIDATES - 1] or FONT_CANDIDATES[1])
-    lcd.drawText(w / 2, h / 2 - 8, "No Xact sensors", CENTERED)
+    local msg = (textCache or TEXT_DEFAULT).no_sensors
+    lcd.drawText(w / 2, h / 2 - 8, fit(msg, w - 4), CENTERED)
     return
   end
 
@@ -602,8 +674,57 @@ end
 
 local function menu(widget)
   return {
-    { "Reset", function() resetLatched(widget) end },
+    { texts().reset, function() resetLatched(widget) end },
   }
+end
+
+------------------------------------------------------------
+-- Configuration page (saved per model)
+------------------------------------------------------------
+local function clampInt(v, default, lo, hi)
+  if type(v) ~= "number" then return default end
+  return math.min(hi, math.max(lo, math.floor(v + 0.5)))
+end
+
+local function configure(widget)
+  local T = texts()
+
+  -- current values are kept as integers: tenths of an ampere, seconds
+  local function addNumber(label, key, lo, hi, default, suffix, tenths)
+    local canDecimals = false
+    local line = form.addLine(label)
+    local field = form.addNumberField(line, nil, lo, hi,
+      function() return widget[key] end,
+      function(v) widget[key] = v end)
+    if field then
+      if tenths and field.decimals then
+        field:decimals(1)
+        canDecimals = true
+      end
+      if field.default then field:default(default) end
+      if suffix and field.suffix then field:suffix(suffix) end
+    end
+    return canDecimals
+  end
+
+  local ok1 = addNumber(T.current_warning, "cWarn", 1, 200, math.floor(DEF_C_WARN * 10 + 0.5), T.unit_ampere, true)
+  local ok2 = addNumber(T.current_alarm, "cAlarm", 1, 200, math.floor(DEF_C_ALARM * 10 + 0.5), T.unit_ampere, true)
+  addNumber(T.current_hold, "cHold", C_HOLD_MIN, 60, DEF_C_HOLD, T.unit_seconds, false)
+  if not (ok1 and ok2) then
+    form.addLine(T.note_tenths)
+  end
+end
+
+local function read(widget)
+  widget.cWarn  = clampInt(storage.read("cWarn"),  widget.cWarn,  1, 200)
+  widget.cAlarm = clampInt(storage.read("cAlarm"), widget.cAlarm, 1, 200)
+  widget.cHold  = clampInt(storage.read("cHold"),  widget.cHold,  C_HOLD_MIN, 60)
+end
+
+local function write(widget)
+  storage.write("cWarn", widget.cWarn)
+  storage.write("cAlarm", widget.cAlarm)
+  storage.write("cHold", widget.cHold)
 end
 
 local function init()
@@ -614,6 +735,9 @@ local function init()
     wakeup = wakeup,
     paint = paint,
     menu = menu,
+    configure = configure,
+    read = read,
+    write = write,
   })
 end
 
