@@ -10,18 +10,19 @@
 --   "!NAME"  an alert is active right now
 --   "*NAME"  an alert happened earlier since the widget was loaded (latched)
 --
--- Servos are found by Physical ID + Application ID:
---   servo n  ->  Physical ID = n,  Application ID = 0x6800 + n
--- (channel 1: 01 / 6801, channel 2: 02 / 6802, ...)
+-- Servos are found by their Application ID only (the Physical ID is ignored):
+--   Application IDs 0x6800 .. 0x680F  ->  up to 16 servos
+-- (for example channel 1: 6801, channel 2: 6802, ...)
 
 ------------------------------------------------------------
 -- SETTINGS
 ------------------------------------------------------------
-local SERVO_COUNT = 8        -- how many servos (channels 1..8)
-local APPID_BASE  = 0x6800   -- servo n has App ID = APPID_BASE + n
+local APPID_BASE  = 0x6800   -- first Application ID used by Xact servos
+local APPID_COUNT = 16       -- 0x6800 .. 0x680F
 local RESCAN_SECS = 3        -- retry looking for sensors every N seconds
 local SCAN_STEP   = 2        -- sensor lookups per wakeup (lower = gentler)
 local SUB_MAX     = 7        -- sub-IDs 0..SUB_MAX are tried for each servo
+local PROBE_SUBS   = 2        -- first pass: only sub-IDs 0..PROBE_SUBS-1 of every Application ID are tried
 local START_DELAY = 2        -- seconds to wait after loading before the first lookup
 local LOST_TIMEOUT = 30       -- s without ANY value change = telemetry lost (only used if the radio cannot report sensor state)
 local SHORT_NAMES = true     -- show only the first word of the sensor name ("S7THR Volt" -> "S7THR")
@@ -138,67 +139,106 @@ local function classify(src)
   return nil
 end
 
--- Look up the Xact sensors by Application ID (documented lookup), a couple per
--- wakeup so the radio is never overloaded. For servo n the lookups are
---   appId = APPID_BASE + n, subId = 0..SUB_MAX
--- and a sensor is only accepted if its Physical ID is also n.
-local function scanStep(widget)
-  local per = SUB_MAX + 1
-  local total = SERVO_COUNT * per
-  for _ = 1, SCAN_STEP do
-    local pos = widget.scanPos
-    if pos >= total then
-      widget.scanning = false
-      widget.lastScan = os.clock()
-      return
-    end
-    widget.scanPos = pos + 1
-    local n = math.floor(pos / per) + 1
-    local k = pos % per
-    local src = system.getSource({ category = CATEGORY_TELEMETRY_SENSOR,
-                                   appId = APPID_BASE + n, subId = k })
-    if src then
-      local name = src:name()
-      if src:physId() == n and name and not widget.seen[name] then
-        local kind = classify(src)
-        if kind then
-          widget.seen[name] = true
-          local entry = { src = src, kind = kind, n = n, name = name, hasState = (src.state ~= nil) }
-          if kind == "temp" then
-            entry.isF = (src:unit() == UNIT_FAHRENHEIT)
-            entry.unit = src:stringUnit()
-          end
-          widget.sensors[#widget.sensors + 1] = entry
-          widget.srv[n].nm[kind] = name
-          -- honour the number of decimals configured in the sensor
-          if src.decimals then
-            local dec = src:decimals()
-            if type(dec) == "number" and dec >= 0 and dec <= 3 then
-              widget.fmt[kind] = "%." .. math.floor(dec) .. "f"
-            end
-          end
-          widget.found = widget.found + 1
-          if DEBUG_PRINT then
-            print(string.format("Xact: %s  phys=%02X app=%04X sub=%d kind=%s",
-              name, n, APPID_BASE + n, k, kind))
-          end
+-- A servo's state (created when its first sensor is found)
+local function newServo(idx)
+  return { idx = idx, nm = {}, tr = {}, ti = 1, tn = 0, gapSum = 0, gapN = 0,
+           kinds = {}, nk = 0, lv = { 0, 0, 0 }, ms = { 0, 0, 0 } }
+end
+
+-- Look up one sensor: Application ID = APPID_BASE + idx - 1, sub-ID k (documented
+-- lookup). Only the Application ID is used to recognise a servo; the Physical ID
+-- is ignored. Returns true if the radio knows a sensor with that ID.
+local function probe(widget, idx, k)
+  local appId = APPID_BASE + idx - 1
+  local src = system.getSource({ category = CATEGORY_TELEMETRY_SENSOR,
+                                 appId = appId, subId = k })
+  if src == nil or src:appId() ~= appId then return false end
+  local name = src:name()
+  if name and not widget.seen[name] then
+    local kind = classify(src)
+    if kind then
+      widget.seen[name] = true
+      local sv = widget.srv[idx]
+      if sv == nil then
+        sv = newServo(idx)
+        widget.srv[idx] = sv
+        widget.srvList[#widget.srvList + 1] = sv
+      end
+      if not sv.kinds[kind] then sv.kinds[kind] = true; sv.nk = sv.nk + 1 end
+      local entry = { src = src, kind = kind, srv = sv, name = name, hasState = (src.state ~= nil) }
+      if kind == "temp" then
+        entry.isF = (src:unit() == UNIT_FAHRENHEIT)
+        entry.unit = src:stringUnit()
+      end
+      widget.sensors[#widget.sensors + 1] = entry
+      sv.nm[kind] = name
+      -- honour the number of decimals configured in the sensor
+      if src.decimals then
+        local dec = src:decimals()
+        if type(dec) == "number" and dec >= 0 and dec <= 3 then
+          widget.fmt[kind] = "%." .. math.floor(dec) .. "f"
         end
+      end
+      widget.found = widget.found + 1
+      if DEBUG_PRINT then
+        print(string.format("Xact: %s  app=%04X sub=%d kind=%s", name, appId, k, kind))
+      end
+    end
+  end
+  return true
+end
+
+-- Finding the sensors takes a couple of lookups per wakeup so the radio is never
+-- overloaded, in two passes:
+--   pass 1: sub-IDs 0..PROBE_SUBS-1 of all 16 Application IDs (finds which servos exist)
+--   pass 2: the remaining sub-IDs, only for Application IDs that answered in pass 1,
+--           and only until a voltage, a current and a temperature sensor are found.
+-- If pass 1 finds nothing at all, pass 2 covers every Application ID.
+local function scanStep(widget)
+  for _ = 1, SCAN_STEP do
+    if widget.phase == 1 then
+      local pos = widget.scanPos
+      if pos >= APPID_COUNT * PROBE_SUBS then
+        local list = {}
+        for idx = 1, APPID_COUNT do
+          if widget.hit[idx] then list[#list + 1] = idx end
+        end
+        if #list == 0 then
+          for idx = 1, APPID_COUNT do list[idx] = idx end
+        end
+        widget.list, widget.li, widget.ls = list, 1, PROBE_SUBS
+        widget.phase = 2
+      else
+        widget.scanPos = pos + 1
+        local idx = math.floor(pos / PROBE_SUBS) + 1
+        if probe(widget, idx, pos % PROBE_SUBS) then widget.hit[idx] = true end
+      end
+    else
+      local idx = widget.list[widget.li]
+      if idx == nil then
+        widget.scanning = false
+        widget.lastScan = os.clock()
+        return
+      end
+      local sv = widget.srv[idx]
+      if widget.ls > SUB_MAX or (sv ~= nil and sv.nk >= 3) then
+        widget.li = widget.li + 1          -- next servo
+        widget.ls = PROBE_SUBS
+      else
+        local k = widget.ls
+        widget.ls = k + 1
+        probe(widget, idx, k)
       end
     end
   end
 end
 
 local function create()
-  local srv = {}
-  for n = 1, SERVO_COUNT do
-    srv[n] = { nm = {}, tr = {}, ti = 1, tn = 0, gapSum = 0, gapN = 0,
-               lv = { 0, 0, 0 }, ms = { 0, 0, 0 } }
-  end
   return {
-    sensors = {}, found = 0, srv = srv,
+    sensors = {}, found = 0, srv = {}, srvList = {},
     cWarn = math.floor(DEF_C_WARN * 10 + 0.5), cAlarm = math.floor(DEF_C_ALARM * 10 + 0.5), cHold = DEF_C_HOLD,
     fmt = { volt = "%.1f", amp = "%.1f", temp = "%.0f" },   -- used if the sensor does not tell
-    lastScan = -100, scanning = false, scanPos = 0, seen = {},
+    lastScan = -100, scanning = false, scanPos = 0, seen = {}, phase = 1, hit = {},
     startAt = os.clock() + START_DELAY,
     lastChange = os.clock(),
     -- current extreme sensor of each kind
@@ -246,14 +286,17 @@ local function evaluate(widget, now)
   local cAlarm = math.max(widget.cAlarm, widget.cWarn) / 10
   local cHold  = math.max(widget.cHold, C_SAMPLES * UPDATE_SECS.amp)
 
+  local list = widget.srvList
+  local count = #list
+
   local vmax = nil
-  for n = 1, SERVO_COUNT do
-    local v = srv[n].v
+  for i = 1, count do
+    local v = list[i].v
     if v and (vmax == nil or v > vmax) then vmax = v end
   end
 
-  for n = 1, SERVO_COUNT do
-    local s = srv[n]
+  for i = 1, count do
+    local s = list[i]
 
     -- voltage: growth of the gap to the best servo
     local lvV, mV = 0, 0
@@ -320,11 +363,11 @@ local function evaluate(widget, now)
   -- worst servo per column
   for c = 1, 3 do
     local bestN, bestL, bestM = 0, 0, -1
-    for n = 1, SERVO_COUNT do
-      local s = srv[n]
+    for i = 1, count do
+      local s = list[i]
       local l = s.lv[c]
       if l > 0 and (l > bestL or (l == bestL and s.ms[c] > bestM)) then
-        bestN, bestL, bestM = n, l, s.ms[c]
+        bestN, bestL, bestM = s.idx, l, s.ms[c]
       end
     end
     local val = 0
@@ -362,13 +405,15 @@ local function wakeup(widget)
   elseif widget.found == 0 and now - widget.lastScan > RESCAN_SECS then
     widget.scanning = true
     widget.scanPos = 0
+    widget.phase = 1
+    widget.hit = {}
     widget.sensors = {}
     widget.seen = {}
   end
 
-  local srv = widget.srv
-  for n = 1, SERVO_COUNT do
-    local s = srv[n]
+  local srvList = widget.srvList
+  for i = 1, #srvList do
+    local s = srvList[i]
     s.v, s.c, s.t, s.tRaw = nil, nil, nil, nil
   end
 
@@ -388,7 +433,7 @@ local function wakeup(widget)
       if stale then v = nil end
     end
     if v ~= nil then
-      local s = srv[e.n]
+      local s = e.srv
       if e.kind == "volt" then
         s.v = v
         if vVal == nil or v < vVal then vVal = v; vName = e.name end
