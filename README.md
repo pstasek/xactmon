@@ -28,21 +28,20 @@ Monitored conditions:
 * Steady excessive current draw
 * Excessive absolute temperature and rapid temperature rise
 
-If necessary, the thresholds can be fine-tuned directly in the settings section of the script. Current thresholds can be adjusted and stored within model file.
+If necessary, the thresholds can be fine-tuned directly in the settings section of the script. Current thresholds can be adjusted and stored within model file via widget configuration.
 
 ### Servo ID Configuration
-Servos are detected by their **Physical ID + Application ID** pair. Ensure your servos are configured according to the following rule:
+Servos are detected by their **Application ID**. 
 
-**servo `n` → Physical ID = `n`, Application ID = `0x6800 + n`**
+Application IDs must be unique per servo in range of `0x6800` (factory default) to `0x680F` giving us possible `16` values `0-9` and `A-F`. Servos with appID outside of this range are ignored. To configure the IDs and channels, connect each servo to the radio's S.Port and run the Sys/Device Config/Xact script. If the script is not available, install it via FrSky Suite's LUA library.
 
-| Channel | physId | appId |
-| :--- | :--- | :--- |
-| 1 | 01 | 6801 |
-| 2 | 02 | 6802 |
-| 3 | 03 | 6803 |
-| etc. | ... | ... |
+Remember, each servo as well as any sensor installed in a model also needs a unique **Physical ID**. Check the list of previously discovered telemetry sensors and avoid already assigned Physical IDs.  
 
-### Sensor Naming
+A good practice is to give the servos appID according to their channel for easier sensor identification in the telemetry sensors list.
+
+### Sensor discovery and naming
+Go to MDL/Telemetry screen and discover sensors. All available Xact servo sensors should appear in the list.
+
 It is recommended to give the discovered sensors meaningful names, as the widget displays the sensor name where the minimum/maximum occurred above each value (only the text before the first space is shown). For example:
 * Left aileron servo voltage named `AL Volt` will display as **`AL`** in the first column
 * Servo number 1 current named `SRV1 Curr` will display as **`SRV1`** in the second column
